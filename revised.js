@@ -114,7 +114,7 @@ export function revisedExplorer(flows, countries, world, population) {
   const measureNote = measureGroup.append("span").style("color", "#888");
 
   const asylumLabel = controls.append("label");
-  asylumLabel.append("input")
+  const asylumInput = asylumLabel.append("input")
     .attr("type", "checkbox")
     .on("change", event => {
       state.asylum = event.target.checked;
@@ -122,6 +122,32 @@ export function revisedExplorer(flows, countries, world, population) {
       update();
     });
   asylumLabel.append("span").text(" Include asylum seekers");
+
+  const views = [
+    {text: "Syrians in 2015: heaviest load", mode: "from", country: "SYR", range: [2015, 2015], perCapita: true},
+    {text: "Who lives in Uganda", mode: "into", country: "UGA", range: [2016, 2020]},
+    {text: "Venezuelans since 2018", mode: "from", country: "VEN", range: [2018, endYear]},
+    {text: "Ukraine since 2022", mode: "from", country: "UKR", range: [2022, endYear]},
+    {text: "Afghans, 1980–2025", mode: "from", country: "AFG", range: [startYear, endYear]},
+    {text: "Largest share fled, 2025", mode: "all", side: "origins", range: [endYear, endYear], perCapita: true}
+  ];
+  const viewBar = root.append("div")
+    .style("display", "flex")
+    .style("flex-wrap", "wrap")
+    .style("gap", "6px")
+    .style("align-items", "center")
+    .style("margin-bottom", "8px");
+  viewBar.append("span").text("Start with:").style("color", "#555");
+  viewBar.selectAll("button")
+    .data(views)
+    .join("button")
+    .text(d => d.text)
+    .style("padding", "3px 8px")
+    .style("font-size", "11px")
+    .style("border", "1px solid #bbb")
+    .style("border-radius", "12px")
+    .style("background", "#f7f7f7")
+    .on("click", (event, d) => applyView(d));
 
   const flipBar = root.append("div")
     .style("display", "flex")
@@ -614,6 +640,46 @@ export function revisedExplorer(flows, countries, world, population) {
       }));
   }
 
+  function writeUrl() {
+    const params = new URLSearchParams();
+    if (state.mode !== "all") params.set("view", state.mode);
+    if (state.country) params.set("country", state.country);
+    if (state.mode === "all" && state.side === "origins") params.set("side", "origins");
+    params.set("years", state.range[0] === state.range[1] ? `${state.range[0]}` : `${state.range[0]}-${state.range[1]}`);
+    if (state.perCapita) params.set("measure", "rate");
+    if (state.asylum) params.set("asylum", "1");
+    history.replaceState(null, "", `?${params}`);
+  }
+
+  function readUrl() {
+    const params = new URLSearchParams(location.search);
+    const view = {mode: "all", side: params.get("side") === "origins" ? "origins" : "hosts", range: [endYear, endYear]};
+    const country = (params.get("country") || "").toUpperCase();
+    const mode = params.get("view");
+    if (mode === "into" && hostSet.has(country)) Object.assign(view, {mode, country});
+    if (mode === "from" && originSet.has(country)) Object.assign(view, {mode, country});
+    const years = (params.get("years") || "").split("-").map(Number).filter(y => y >= startYear && y <= endYear);
+    if (years.length) view.range = [Math.min(...years), Math.max(...years)];
+    view.perCapita = params.get("measure") === "rate";
+    view.asylum = params.get("asylum") === "1";
+    return view;
+  }
+
+  function applyView(view) {
+    state.mode = view.mode;
+    state.side = view.side || "hosts";
+    state.country = view.country || null;
+    state.perCapita = !!view.perCapita;
+    if (view.asylum !== undefined) state.asylum = view.asylum;
+    measureInputs.forEach((input, i) => input.property("checked", (i === 1) === state.perCapita));
+    asylumInput.property("checked", state.asylum);
+    searchInput.property("value", state.country ? label(state.country) : "");
+    hideTip();
+    drawTimeline();
+    setRange(view.range);
+    if (state.mode === "all") zoomToSelection();
+  }
+
   function update() {
     computeValues();
     drawText();
@@ -622,6 +688,7 @@ export function revisedExplorer(flows, countries, world, population) {
     drawBars();
     drawSmallMultiples();
     highlight();
+    writeUrl();
   }
 
   function highlight() {
@@ -721,7 +788,6 @@ export function revisedExplorer(flows, countries, world, population) {
     zoomToSelection();
   }
 
-  drawTimeline();
-  setRange(state.range);
+  applyView(readUrl());
   return root.node();
 }
