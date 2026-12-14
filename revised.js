@@ -43,7 +43,7 @@ export function revisedExplorer(flows, countries, world, population) {
   const originColor = d3.scaleThreshold()
     .domain(countColor.domain())
     .range(d3.schemeBlues[7]);
-  const noneColor = "#e3e3e3";
+  const noneColor = "url(#no-data)";
   const selectedColor = "#4a4a4a";
   const unknownColor = "#9a9a9a";
 
@@ -61,6 +61,18 @@ export function revisedExplorer(flows, countries, world, population) {
     .style("font", "12px sans-serif")
     .style("max-width", `${width}px`)
     .style("position", "relative");
+  root.append("style").text(`
+    .rx-focus:focus { outline: none; }
+    .rx-focus:focus-visible > rect:first-of-type { stroke: black; stroke-width: 2px; }
+    .rx-time:focus-visible { outline: 2px solid black; }
+  `);
+  const status = root.append("p")
+    .attr("aria-live", "polite")
+    .style("position", "absolute")
+    .style("width", "1px")
+    .style("height", "1px")
+    .style("overflow", "hidden")
+    .style("clip", "rect(0 0 0 0)");
 
   const title = root.append("h2")
     .style("margin", "0 0 4px")
@@ -202,6 +214,24 @@ export function revisedExplorer(flows, countries, world, population) {
   const projection = d3.geoEqualEarth().fitExtent([[4, 4], [mapWidth - 4, mapHeight - 4]], {type: "Sphere"});
   const path = d3.geoPath(projection);
 
+  const pattern = mapSvg.append("defs").append("pattern")
+    .attr("id", "no-data")
+    .attr("width", 5)
+    .attr("height", 5)
+    .attr("patternUnits", "userSpaceOnUse")
+    .attr("patternTransform", "rotate(45)");
+  pattern.append("rect").attr("width", 5).attr("height", 5).attr("fill", "#ececec");
+  pattern.append("line").attr("x1", 0).attr("y1", 0).attr("x2", 0).attr("y2", 5).attr("stroke", "#c8c8c8").attr("stroke-width", 1.2);
+  const keyPattern = mapSvg.select("defs").append("pattern")
+    .attr("id", "no-data-key")
+    .attr("width", 5)
+    .attr("height", 5)
+    .attr("patternUnits", "userSpaceOnUse")
+    .attr("patternTransform", "rotate(45)");
+  keyPattern.append("rect").attr("width", 5).attr("height", 5).attr("fill", "#ececec");
+  keyPattern.append("line").attr("y2", 5).attr("stroke", "#c8c8c8").attr("stroke-width", 1.2);
+  mapSvg.attr("role", "img");
+
   mapSvg.append("clipPath")
     .attr("id", "map-clip")
     .append("rect")
@@ -238,11 +268,15 @@ export function revisedExplorer(flows, countries, world, population) {
     .translateExtent([[0, 0], [mapWidth, mapHeight]])
     .extent([[0, 0], [mapWidth, mapHeight]])
     .filter(event => event.type !== "wheel" || event.ctrlKey)
-    .on("zoom", event => mapLayer.attr("transform", event.transform));
+    .on("zoom", event => {
+      mapLayer.attr("transform", event.transform);
+      pattern.attr("patternTransform", `rotate(45) scale(${1 / event.transform.k})`);
+    });
   mapSvg.call(zoom).on("dblclick.zoom", null);
-  for (const [text, action] of [["+", () => mapSvg.transition().duration(300).call(zoom.scaleBy, 1.8)], ["−", () => mapSvg.transition().duration(300).call(zoom.scaleBy, 1 / 1.8)], ["Reset", () => mapSvg.transition().duration(500).call(zoom.transform, d3.zoomIdentity)]]) {
+  for (const [text, name, action] of [["+", "Zoom in", () => mapSvg.transition().duration(300).call(zoom.scaleBy, 1.8)], ["−", "Zoom out", () => mapSvg.transition().duration(300).call(zoom.scaleBy, 1 / 1.8)], ["Reset", "Reset zoom", () => mapSvg.transition().duration(500).call(zoom.transform, d3.zoomIdentity)]]) {
     zoomButtons.append("button")
       .text(text)
+      .attr("aria-label", name)
       .style("min-width", "28px")
       .style("font-size", "11px")
       .on("click", action);
@@ -274,6 +308,17 @@ export function revisedExplorer(flows, countries, world, population) {
     .style("gap", "10px")
     .style("margin-top", "6px");
   const timeSvg = timeRow.append("svg")
+    .attr("class", "rx-time")
+    .attr("tabindex", 0)
+    .attr("role", "group")
+    .on("keydown", event => {
+      const step = event.key === "ArrowLeft" ? -1 : event.key === "ArrowRight" ? 1 : 0;
+      if (!step) return;
+      event.preventDefault();
+      const [y0, y1] = state.range;
+      if (y0 + step < startYear || y1 + step > endYear) return;
+      setRange([y0 + step, y1 + step]);
+    })
     .attr("width", timeWidth)
     .attr("height", timeHeight)
     .attr("viewBox", [0, 0, timeWidth, timeHeight])
@@ -306,6 +351,7 @@ export function revisedExplorer(flows, countries, world, population) {
     .style("font-size", "13px")
     .style("margin", "10px 0 2px");
   const smallSvg = root.append("svg")
+    .attr("role", "group")
     .attr("width", width)
     .attr("height", smallHeight)
     .attr("viewBox", [0, 0, width, smallHeight])
@@ -492,7 +538,7 @@ export function revisedExplorer(flows, countries, world, population) {
     };
     const entries = [];
     if (state.mode !== "all") entries.push({fill: selectedColor, label: label(state.country)});
-    entries.push({fill: noneColor, label: "None"});
+    entries.push({fill: "url(#no-data-key)", label: "None"});
     scale.range().forEach((c, i) => entries.push({fill: c, label: labelFor(i)}));
     let x = 0;
     for (const e of entries) {
@@ -559,6 +605,7 @@ export function revisedExplorer(flows, countries, world, population) {
       })
       .attr("transform", d => `translate(0,${by(d.iso)})`)
       .style("cursor", d => canFollow(d.iso) ? "pointer" : "default")
+      .call(keyboard, d => `${label(d.iso)}: ${valueText(d, total)}`)
       .on("click", (event, d) => follow(d.iso))
       .on("pointerenter", (event, d) => { state.hover = d.iso; highlight(); })
       .on("pointermove", (event, d) => showTip(event, d.iso))
@@ -577,7 +624,7 @@ export function revisedExplorer(flows, countries, world, population) {
         }))
       .call(g => g.select(".value")
         .attr("y", by.bandwidth() / 2)
-        .text(d => usesRate() ? fmtRate(d.rate) : `${fmt(d.count)} (${d.count / total < 0.005 ? "<1%" : d3.format(".0%")(d.count / total)})`)
+        .text(d => valueText(d, total))
         .each(function(d) {
           const inside = bx(valueOf(d)) - bx(0) > this.textContent.length * 6.6 + 10;
           d3.select(this)
@@ -620,6 +667,10 @@ export function revisedExplorer(flows, countries, world, population) {
       })
       .attr("transform", (d, i) => `translate(${i * (smallWidth + smallGap)},0)`)
       .style("cursor", d => canFollow(d.iso) ? "pointer" : "default")
+      .call(keyboard, d => {
+        const peak = d3.greatest(d.series, s => s.value);
+        return `${label(d.iso)} over time, peak ${rate ? fmtRate(peak.value) : fmt(peak.value)} in ${peak.year}`;
+      })
       .on("click", (event, d) => follow(d.iso))
       .on("pointerenter", (event, d) => { state.hover = d.iso; highlight(); })
       .on("pointerleave", () => { state.hover = null; highlight(); })
@@ -680,6 +731,40 @@ export function revisedExplorer(flows, countries, world, population) {
     if (state.mode === "all") zoomToSelection();
   }
 
+  function valueText(d, total) {
+    if (usesRate()) return fmtRate(d.rate);
+    return `${fmt(d.count)} (${d.count / total < 0.005 ? "<1%" : d3.format(".0%")(d.count / total)})`;
+  }
+
+  function keyboard(selection, describe) {
+    selection
+      .classed("rx-focus", true)
+      .attr("tabindex", 0)
+      .attr("role", d => canFollow(d.iso) ? "button" : "img")
+      .attr("aria-label", d => {
+        if (!canFollow(d.iso)) return describe(d);
+        const next = targetMode(d.iso) === "from" ? `see where refugees from ${label(d.iso)} went` : `see who is living in ${label(d.iso)}`;
+        return `${describe(d)}. Press Enter to ${next}`;
+      })
+      .on("keydown", (event, d) => {
+        if (event.key !== "Enter" && event.key !== " ") return;
+        event.preventDefault();
+        follow(d.iso);
+      })
+      .on("focus", (event, d) => { state.hover = d.iso; highlight(); })
+      .on("blur", () => { state.hover = null; highlight(); });
+  }
+
+  function describeView() {
+    const top = barGroup.selectAll("g").data().slice(0, 3);
+    const total = d3.sum(items, d => d.count);
+    const list = top.map(d => `${label(d.iso)} ${valueText(d, total)}`).join(", ");
+    mapSvg.attr("aria-label", `Map. ${legendNote.text()}. Use Find a country or the ranking to choose a country.`);
+    timeSvg.attr("aria-label", `Timeline. Years selected: ${rangeText()}. Use the left and right arrow keys to move the selection one year.`);
+    smallSvg.attr("aria-label", smallTitle.text());
+    status.text(`${title.text()} ${barTitle.text()}. ${list ? `Top: ${list}.` : "No refugees recorded in these years."}`);
+  }
+
   function update() {
     computeValues();
     drawText();
@@ -688,6 +773,7 @@ export function revisedExplorer(flows, countries, world, population) {
     drawBars();
     drawSmallMultiples();
     highlight();
+    describeView();
     writeUrl();
   }
 
