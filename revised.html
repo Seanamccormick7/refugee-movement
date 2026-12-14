@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Which countries host the world's refugees?</title>
+<style>
+body { margin: 0; background: #fff; color: #1b1e23; font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+main { max-width: 960px; margin: 0 auto; padding: 24px 16px 64px; }
+#loading { color: #777; }
+</style>
+<script src="https://cdn.jsdelivr.net/npm/d3@7"></script>
+</head>
+<body>
+<main>
+<p id="loading">Loading data…</p>
+<div id="app"></div>
+</main>
+<script type="module">
+import {loadData} from "./load.js";
+import {revisedExplorer} from "./revised.js";
+
+const [{flows, countries, world}, population] = await Promise.all([
+  loadData(),
+  d3.csv("population.csv", d3.autoType)
+]);
+document.getElementById("loading").remove();
+document.getElementById("app").append(revisedExplorer(flows, countries, world, population));
+</script>
+</body>
+</html>
