@@ -594,17 +594,25 @@ export function revisedExplorer(flows, countries, world, population) {
       .attr("stroke-width", d => d.iso === state.hover ? 1.5 : 1);
   }
 
+  function targetMode(iso) {
+    const preferred = state.mode === "into" ? "from" : "into";
+    if (preferred === "into" && hostSet.has(iso)) return "into";
+    if (preferred === "from" && originSet.has(iso)) return "from";
+    if (hostSet.has(iso)) return "into";
+    if (originSet.has(iso)) return "from";
+    return null;
+  }
+
   function canFollow(iso) {
     if (!iso || isUnknown(iso)) return false;
-    if (state.mode === "into") return originSet.has(iso) && itemByIso.has(iso);
-    if (state.mode === "from") return hostSet.has(iso) && itemByIso.has(iso);
-    return hostSet.has(iso);
+    if (state.mode !== "all" && iso === state.country) return false;
+    return targetMode(iso) !== null;
   }
 
   function follow(iso) {
     if (!canFollow(iso)) return;
     hideTip();
-    setCountry(state.mode === "into" ? "from" : "into", iso);
+    setCountry(targetMode(iso), iso);
   }
 
   function showTip(event, iso, fallbackName) {
@@ -616,7 +624,7 @@ export function revisedExplorer(flows, countries, world, population) {
     } else if (!d) {
       html += state.mode === "into" ? `No refugees from here recorded in ${label(state.country)}, ${rangeText()}`
         : state.mode === "from" ? `No refugees from ${label(state.country)} recorded here, ${rangeText()}`
-        : `No recorded refugees, ${rangeText()}`;
+        : hostSet.has(iso) || originSet.has(iso) ? `No recorded refugees, ${rangeText()}` : "Not covered in the UNHCR data";
     } else {
       const who = state.mode === "into" ? `living in ${label(state.country)}` : state.mode === "from" ? `from ${label(state.country)}` : "hosted";
       html += `${d3.format(",.0f")(d.count)} refugees ${who} per year on average, ${rangeText()}`;
@@ -625,7 +633,7 @@ export function revisedExplorer(flows, countries, world, population) {
       }
     }
     if (canFollow(iso)) {
-      html += state.mode === "into"
+      html += targetMode(iso) === "from"
         ? `<br><span style="color:#666">Click to see where refugees from ${name} went</span>`
         : `<br><span style="color:#666">Click to see who is living in ${name}</span>`;
     }
