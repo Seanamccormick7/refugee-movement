@@ -4,20 +4,35 @@ export function revisedExplorer(flows, countries, world, population) {
   const mapHeight = 330;
   const barWidth = 320;
   const barHeight = 380;
-  const timeHeight = 160;
+  const timeHeight = 150;
+  const smallHeight = 120;
   const startYear = 1980;
   const endYear = 2025;
 
   const nameOf = new Map(countries.map(d => [d.iso, d.name]));
   const shortOf = new Map(countries.map(d => [d.iso, d.short]));
-  const shortName = iso => shortOf.get(iso) || iso;
+  const label = iso => {
+    if (iso === "UNK") return "Origin not recorded";
+    if (iso === "XXA") return "Stateless";
+    return shortOf.get(iso) || iso;
+  };
+  const isUnknown = iso => iso === "UNK" || iso === "XXA";
   const fmt = v => v >= 1000 ? d3.format(".3~s")(v).replace("G", "B") : d3.format(",.0f")(v);
   const fmtRate = v => v >= 10 ? d3.format(",.0f")(v) : d3.format(".1f")(v);
+
   const popOf = d3.rollup(population, v => v[0].pop, d => d.iso, d => d.year);
   const hostRows = flows.filter(d => d.host !== "UNK");
+  const byHost = d3.group(hostRows, d => d.host);
+  const byOrigin = d3.group(flows, d => d.origin);
+  const hostSet = new Set(Array.from(byHost, ([iso, rows]) => [iso, d3.sum(rows, r => r.refugees)]).filter(d => d[1] > 0).map(d => d[0]));
+  const originSet = new Set(Array.from(byOrigin, ([iso, rows]) => [iso, d3.sum(rows, r => r.refugees)]).filter(d => d[1] > 0 && !isUnknown(d[0])).map(d => d[0]));
+  const searchable = Array.from(new Set([...hostSet, ...originSet]))
+    .filter(iso => nameOf.has(iso))
+    .sort((a, b) => d3.ascending(label(a), label(b)));
 
-  const state = {range: [endYear, endYear], perCapita: false, asylum: false, hover: null};
-  let current = [];
+  const state = {mode: "all", country: null, range: [endYear, endYear], perCapita: false, asylum: false, hover: null};
+  let items = [];
+  let itemByIso = new Map();
 
   const countColor = d3.scaleThreshold()
     .domain([1000, 10000, 50000, 100000, 500000, 1000000])
@@ -25,45 +40,77 @@ export function revisedExplorer(flows, countries, world, population) {
   const rateColor = d3.scaleThreshold()
     .domain([1, 5, 20, 50, 100])
     .range(d3.schemePurples[6]);
+  const originColor = d3.scaleThreshold()
+    .domain(countColor.domain())
+    .range(d3.schemeBlues[7]);
   const noneColor = "#e3e3e3";
+  const selectedColor = "#4a4a4a";
+  const unknownColor = "#9a9a9a";
 
   const amount = r => r.refugees + (state.asylum ? r.asylum_seekers : 0);
-  const valueOf = d => state.perCapita ? d.rate : d.count;
-  const colorOf = d => state.perCapita ? rateColor(d.rate) : countColor(d.count);
+  const usesRate = () => state.perCapita && state.mode !== "into";
+  const valueOf = d => usesRate() ? d.rate : d.count;
+  const colorOf = d => {
+    if (isUnknown(d.iso)) return unknownColor;
+    if (state.mode === "into") return originColor(d.count);
+    return usesRate() ? rateColor(d.rate) : countColor(d.count);
+  };
 
   const root = d3.create("div")
     .style("font", "12px sans-serif")
     .style("max-width", `${width}px`)
     .style("position", "relative");
 
-  root.append("h2")
+  const title = root.append("h2")
     .style("margin", "0 0 4px")
-    .style("font", "bold 20px sans-serif")
-    .text("Which countries host the world's refugees?");
-  root.append("p")
+    .style("font", "bold 20px sans-serif");
+  const intro = root.append("p")
     .style("margin", "0 0 10px")
     .style("color", "#555")
-    .style("max-width", "760px")
-    .text("The map and the ranking show how many refugees each country was hosting. Switch to per 1,000 residents to see how heavy that load was for the country's own population. Drag across the timeline or click a year to change the years shown.");
+    .style("max-width", "780px");
 
   const controls = root.append("div")
     .style("display", "flex")
     .style("flex-wrap", "wrap")
     .style("gap", "18px")
     .style("align-items", "center")
-    .style("margin-bottom", "8px");
+    .style("margin-bottom", "6px");
+
+  const search = controls.append("label").text("Find a country ");
+  const searchInput = search.append("input")
+    .attr("list", "country-list")
+    .attr("placeholder", "Type a name")
+    .style("width", "150px")
+    .on("change", event => {
+      const text = event.target.value.trim().toLowerCase();
+      const iso = searchable.find(c => label(c).toLowerCase() === text || (nameOf.get(c) || "").toLowerCase() === text);
+      if (!iso) return;
+      const mode = state.mode === "from" ? "from" : "into";
+      if (mode === "into" && !hostSet.has(iso)) setCountry("from", iso);
+      else if (mode === "from" && !originSet.has(iso)) setCountry("into", iso);
+      else setCountry(mode, iso);
+    });
+  search.append("datalist")
+    .attr("id", "country-list")
+    .selectAll("option")
+    .data(searchable)
+    .join("option")
+    .attr("value", d => label(d));
 
   const measureGroup = controls.append("span");
   measureGroup.append("span").text("Show ");
-  for (const [value, label] of [[false, "total refugees"], [true, "per 1,000 residents"]]) {
+  const measureInputs = [];
+  for (const [value, text] of [[false, "total refugees"], [true, "per 1,000 residents"]]) {
     const option = measureGroup.append("label").style("margin-right", "8px");
-    option.append("input")
+    const input = option.append("input")
       .attr("type", "radio")
       .attr("name", "measure")
       .property("checked", value === state.perCapita)
-      .on("change", () => { state.perCapita = value; update(); });
-    option.append("span").text(` ${label}`);
+      .on("change", () => { state.perCapita = value; drawTimeline(); update(); });
+    option.append("span").text(` ${text}`);
+    measureInputs.push(input);
   }
+  const measureNote = measureGroup.append("span").style("color", "#888");
 
   const asylumLabel = controls.append("label");
   asylumLabel.append("input")
@@ -75,31 +122,68 @@ export function revisedExplorer(flows, countries, world, population) {
     });
   asylumLabel.append("span").text(" Include asylum seekers");
 
+  const flipBar = root.append("div")
+    .style("display", "flex")
+    .style("flex-wrap", "wrap")
+    .style("gap", "8px")
+    .style("align-items", "center")
+    .style("margin-bottom", "8px")
+    .style("min-height", "28px");
+  const flipButtons = ["into", "from"].map(mode => flipBar.append("button")
+    .style("padding", "4px 10px")
+    .style("border", "1px solid #999")
+    .style("border-radius", "3px")
+    .on("click", () => {
+      if (mode === "into" && !hostSet.has(state.country)) return;
+      if (mode === "from" && !originSet.has(state.country)) return;
+      setCountry(mode, state.country);
+    }));
+  flipBar.append("button")
+    .text("Back to all countries")
+    .style("padding", "4px 10px")
+    .on("click", () => setCountry("all", null));
+
   const row = root.append("div")
     .style("display", "flex")
     .style("flex-wrap", "wrap")
     .style("gap", "20px");
 
-  const mapSvg = row.append("svg")
+  const mapBox = row.append("div").style("position", "relative");
+  const mapSvg = mapBox.append("svg")
     .attr("width", mapWidth)
     .attr("height", mapHeight + 46)
     .attr("viewBox", [0, 0, mapWidth, mapHeight + 46])
     .style("max-width", "100%")
     .style("height", "auto");
+  const zoomButtons = mapBox.append("div")
+    .style("position", "absolute")
+    .style("left", "8px")
+    .style("top", "8px")
+    .style("display", "flex")
+    .style("flex-direction", "column")
+    .style("gap", "2px");
 
   const projection = d3.geoEqualEarth().fitExtent([[4, 4], [mapWidth - 4, mapHeight - 4]], {type: "Sphere"});
   const path = d3.geoPath(projection);
 
-  mapSvg.append("path")
+  mapSvg.append("clipPath")
+    .attr("id", "map-clip")
+    .append("rect")
+    .attr("width", mapWidth)
+    .attr("height", mapHeight);
+  const mapLayer = mapSvg.append("g").attr("clip-path", "url(#map-clip)").append("g");
+  mapLayer.append("path")
     .attr("d", path({type: "Sphere"}))
     .attr("fill", "#f3f6f8")
-    .attr("stroke", "#ccc");
-  mapSvg.append("path")
+    .attr("stroke", "#ccc")
+    .attr("vector-effect", "non-scaling-stroke");
+  mapLayer.append("path")
     .attr("d", path(d3.geoGraticule10()))
     .attr("fill", "none")
-    .attr("stroke", "#e4e9ec");
+    .attr("stroke", "#e4e9ec")
+    .attr("vector-effect", "non-scaling-stroke");
 
-  const countryPaths = mapSvg.append("g")
+  const countryPaths = mapLayer.append("g")
     .selectAll("path")
     .data(world.features)
     .join("path")
@@ -107,9 +191,26 @@ export function revisedExplorer(flows, countries, world, population) {
     .attr("fill", noneColor)
     .attr("stroke", "white")
     .attr("stroke-width", 0.4)
+    .attr("vector-effect", "non-scaling-stroke")
+    .on("click", (event, d) => follow(d.properties.iso))
     .on("pointerenter", (event, d) => { state.hover = d.properties.iso; highlight(); })
     .on("pointermove", (event, d) => showTip(event, d.properties.iso, d.properties.name))
     .on("pointerleave", () => { state.hover = null; highlight(); hideTip(); });
+
+  const zoom = d3.zoom()
+    .scaleExtent([1, 12])
+    .translateExtent([[0, 0], [mapWidth, mapHeight]])
+    .extent([[0, 0], [mapWidth, mapHeight]])
+    .filter(event => event.type !== "wheel" || event.ctrlKey)
+    .on("zoom", event => mapLayer.attr("transform", event.transform));
+  mapSvg.call(zoom).on("dblclick.zoom", null);
+  for (const [text, action] of [["+", () => mapSvg.transition().duration(300).call(zoom.scaleBy, 1.8)], ["−", () => mapSvg.transition().duration(300).call(zoom.scaleBy, 1 / 1.8)], ["Reset", () => mapSvg.transition().duration(500).call(zoom.transform, d3.zoomIdentity)]]) {
+    zoomButtons.append("button")
+      .text(text)
+      .style("min-width", "28px")
+      .style("font-size", "11px")
+      .on("click", action);
+  }
 
   const legend = mapSvg.append("g").attr("transform", `translate(10,${mapHeight + 12})`);
   const legendNote = mapSvg.append("text")
@@ -125,27 +226,27 @@ export function revisedExplorer(flows, countries, world, population) {
     .style("height", "auto");
   const barTitle = barSvg.append("text").attr("x", 0).attr("y", 14).attr("font-weight", "bold").attr("font-size", 13);
   const barSubtitle = barSvg.append("text").attr("x", 0).attr("y", 30).attr("fill", "#666");
-  const barMargin = {top: 44, right: 12, left: 128};
+  const barMargin = {top: 44, right: 12, left: 136};
   const bx = d3.scaleLinear().range([barMargin.left, barWidth - barMargin.right]);
   const by = d3.scaleBand().range([barMargin.top, barHeight - 6]).padding(0.18);
   const barGroup = barSvg.append("g");
 
+  const timeWidth = width - 90;
   const timeRow = root.append("div")
     .style("display", "flex")
     .style("align-items", "center")
     .style("gap", "10px")
     .style("margin-top", "6px");
   const timeSvg = timeRow.append("svg")
-    .attr("width", width - 90)
+    .attr("width", timeWidth)
     .attr("height", timeHeight)
-    .attr("viewBox", [0, 0, width - 90, timeHeight])
+    .attr("viewBox", [0, 0, timeWidth, timeHeight])
     .style("max-width", "100%")
     .style("height", "auto");
   timeRow.append("button")
     .text("All years")
     .on("click", () => setRange([startYear, endYear]));
 
-  const timeWidth = width - 90;
   const tm = {top: 30, right: 20, bottom: 24, left: 52};
   const tx = d3.scaleLinear().domain([startYear - 0.5, endYear + 0.5]).range([tm.left, timeWidth - tm.right]);
   const ty = d3.scaleLinear().range([timeHeight - tm.bottom, tm.top]);
@@ -164,6 +265,22 @@ export function revisedExplorer(flows, countries, world, population) {
     .on("end", brushEnded);
   const brushGroup = timeSvg.append("g").call(brush);
 
+  const smallTitle = root.append("div")
+    .style("font-weight", "bold")
+    .style("font-size", "13px")
+    .style("margin", "10px 0 2px");
+  const smallSvg = root.append("svg")
+    .attr("width", width)
+    .attr("height", smallHeight)
+    .attr("viewBox", [0, 0, width, smallHeight])
+    .style("max-width", "100%")
+    .style("height", "auto");
+  const smallCount = 5;
+  const smallGap = 16;
+  const smallWidth = (width - smallGap * (smallCount - 1)) / smallCount;
+  const sx = d3.scaleLinear().domain([startYear, endYear]).range([4, smallWidth - 4]);
+  const sy = d3.scaleLinear().range([smallHeight - 18, 34]);
+
   const tooltip = root.append("div")
     .style("position", "absolute")
     .style("pointer-events", "none")
@@ -179,7 +296,7 @@ export function revisedExplorer(flows, countries, world, population) {
     .style("font-size", "11px")
     .style("max-width", "900px")
     .style("margin", "8px 0 0")
-    .text("Counts are refugees plus other people in need of international protection, recorded by UNHCR at the end of each year (asylum seekers optional). People are counted again every year they remain displaced, so a range of years shows the average number hosted per year, not a sum. Per 1,000 residents divides that average by the host's average population over the same years. UNHCR records which country people fled and where they live now, not the routes they took. Sources: UNHCR Refugee Data Finder, CC BY 4.0; World Bank, Population, total (SP.POP.TOTL).");
+    .text("Counts are refugees plus other people in need of international protection, recorded by UNHCR at the end of each year (asylum seekers optional). People are counted again every year they remain displaced, so a range of years shows the average number hosted per year, not a sum. Per 1,000 residents divides that average by the host country's average population over the same years. UNHCR records which country people fled and where they live now, not the routes they took, so the explorer cannot show people moving on from one host to another. Zoom with the buttons or ctrl and scroll, and drag to pan. Sources: UNHCR Refugee Data Finder, CC BY 4.0; World Bank, Population, total (SP.POP.TOTL).");
 
   function yearsFromSelection([x0, x1]) {
     let y0 = Math.max(startYear, Math.ceil(tx.invert(x0)));
@@ -192,6 +309,7 @@ export function revisedExplorer(flows, countries, world, population) {
     state.range = range;
     brushGroup.call(brush.move, [tx(range[0] - 0.5), tx(range[1] + 0.5)]);
     update();
+    if (state.mode !== "all") zoomToSelection();
   }
 
   function brushed(event) {
@@ -211,33 +329,47 @@ export function revisedExplorer(flows, countries, world, population) {
     state.range = yearsFromSelection(event.selection);
     brushGroup.transition().duration(150).call(brush.move, [tx(state.range[0] - 0.5), tx(state.range[1] + 0.5)]);
     update();
+    if (state.mode !== "all") zoomToSelection();
   }
 
-  function drawTimeline() {
-    const totals = d3.rollup(hostRows, v => d3.sum(v, amount), r => r.year);
-    const timeline = d3.range(startYear, endYear + 1).map(year => ({year, value: totals.get(year) || 0}));
-    ty.domain([0, d3.max(timeline, d => d.value)]).nice();
-    yAxisGroup.call(d3.axisLeft(ty).ticks(4).tickFormat(fmt))
-      .call(g => g.selectAll(".tick line").attr("x2", timeWidth - tm.left - tm.right).attr("stroke-opacity", 0.1));
-    areaPath.datum(timeline).attr("d", d3.area().x(d => tx(d.year)).y0(ty(0)).y1(d => ty(d.value)));
-    linePath.datum(timeline).attr("d", d3.line().x(d => tx(d.year)).y(d => ty(d.value)));
-    const peak = d3.greatest(timeline, d => d.value);
-    peakLabel.text(`Refugees hosted worldwide: peak of ${fmt(peak.value)} in ${peak.year}`);
+  function rowsForView() {
+    if (state.mode === "into") return byHost.get(state.country) || [];
+    if (state.mode === "from") return byOrigin.get(state.country) || [];
+    return hostRows;
+  }
+
+  function keyOf(r) {
+    return state.mode === "into" ? r.origin : r.host;
+  }
+
+  function averagePop(iso, y0, y1) {
+    const pops = d3.range(y0, y1 + 1).map(y => popOf.get(iso)?.get(y)).filter(p => p > 0);
+    return pops.length ? d3.mean(pops) : null;
   }
 
   function computeValues() {
     const [y0, y1] = state.range;
     const years = y1 - y0 + 1;
-    const rows = hostRows.filter(r => r.year >= y0 && r.year <= y1);
-    const byHost = d3.rollup(rows, v => d3.sum(v, amount), r => r.host);
-    current = [];
-    for (const [host, sum] of byHost) {
-      if (sum <= 0) continue;
+    const rows = rowsForView().filter(r => r.year >= y0 && r.year <= y1);
+    const sums = d3.rollup(rows, v => d3.sum(v, amount), keyOf);
+    items = [];
+    for (const [iso, sum] of sums) {
+      if (sum <= 0 || (state.mode === "from" && iso === "UNK")) continue;
       const count = sum / years;
-      const pops = d3.range(y0, y1 + 1).map(y => popOf.get(host)?.get(y)).filter(p => p > 0);
-      const pop = pops.length ? d3.mean(pops) : null;
-      current.push({host, count, pop, rate: pop ? count / pop * 1000 : null});
+      const pop = state.mode === "into" ? null : averagePop(iso, y0, y1);
+      items.push({iso, count, pop, rate: pop ? count / pop * 1000 : null});
     }
+    itemByIso = new Map(items.map(d => [d.iso, d]));
+  }
+
+  function seriesFor(filterRow, rateIso) {
+    const totals = d3.rollup(rowsForView().filter(filterRow), v => d3.sum(v, amount), r => r.year);
+    return d3.range(startYear, endYear + 1).map(year => {
+      const count = totals.get(year) || 0;
+      if (!rateIso) return {year, value: count};
+      const pop = popOf.get(rateIso)?.get(year);
+      return {year, value: pop ? count / pop * 1000 : null};
+    });
   }
 
   function rangeText() {
@@ -245,52 +377,111 @@ export function revisedExplorer(flows, countries, world, population) {
     return y0 === y1 ? `${y0}` : `${y0}–${y1}`;
   }
 
+  function drawTimeline() {
+    const timeline = seriesFor(() => true, null);
+    ty.domain([0, d3.max(timeline, d => d.value) || 1]).nice();
+    yAxisGroup.call(d3.axisLeft(ty).ticks(4).tickFormat(fmt))
+      .call(g => g.selectAll(".tick line").attr("x2", timeWidth - tm.left - tm.right).attr("stroke-opacity", 0.1));
+    areaPath.datum(timeline).attr("d", d3.area().x(d => tx(d.year)).y0(ty(0)).y1(d => ty(d.value)));
+    linePath.datum(timeline).attr("d", d3.line().x(d => tx(d.year)).y(d => ty(d.value)));
+    const peak = d3.greatest(timeline, d => d.value);
+    const what = state.mode === "into" ? `Refugees living in ${label(state.country)}`
+      : state.mode === "from" ? `Refugees from ${label(state.country)}`
+      : "Refugees hosted worldwide";
+    peakLabel.text(peak.value > 0 ? `${what}: peak of ${fmt(peak.value)} in ${peak.year}` : `${what}: none recorded`);
+  }
+
+  function drawText() {
+    const name = state.country ? label(state.country) : "";
+    if (state.mode === "all") {
+      title.text("Which countries host the world's refugees?");
+      intro.text("The map and the ranking show how many refugees each country was hosting. Switch to per 1,000 residents to see how heavy that load was for the country's own population. Click a country to see who is living there, and drag across the timeline or click a year to change the years shown.");
+    } else if (state.mode === "into") {
+      title.text(`Who are the refugees living in ${name}?`);
+      intro.text(`Countries are shaded by how many of their people were living in ${name} as refugees. Click one of them to see everywhere its refugees went.`);
+    } else {
+      title.text(`Where did refugees from ${name} go?`);
+      intro.text(`Countries are shaded by how many refugees from ${name} they hosted. Click one of them to see everyone living there.`);
+    }
+    flipBar.style("visibility", state.mode === "all" ? "hidden" : "visible");
+    flipButtons[0].text(`Refugees living in ${name}`)
+      .property("disabled", !hostSet.has(state.country))
+      .style("background", state.mode === "into" ? "#333" : "white")
+      .style("color", state.mode === "into" ? "white" : "black");
+    flipButtons[1].text(`Refugees from ${name}`)
+      .property("disabled", !originSet.has(state.country))
+      .style("background", state.mode === "from" ? "#333" : "white")
+      .style("color", state.mode === "from" ? "white" : "black");
+    const rateOff = state.mode === "into";
+    measureInputs.forEach(input => input.property("disabled", rateOff));
+    measureNote.text(rateOff ? "(compares host countries, so it is off here)" : "");
+    rangeLabel.text(`Years selected: ${rangeText()}  (drag to change, click a year to pick just that year)`);
+  }
+
   function drawLegend() {
-    const scale = state.perCapita ? rateColor : countColor;
+    const rate = usesRate();
+    const scale = state.mode === "into" ? originColor : rate ? rateColor : countColor;
     const labelFor = i => {
-      if (i === 0) return state.perCapita ? "<1" : "<1K";
+      if (i === 0) return rate ? "<1" : "<1K";
       const v = scale.domain()[i - 1];
-      return state.perCapita ? `${v}+` : `${fmt(v)}+`;
+      return rate ? `${v}+` : `${fmt(v)}+`;
     };
-    const items = [{fill: noneColor, label: "None"}, ...scale.range().map((c, i) => ({fill: c, label: labelFor(i)}))];
+    const entries = [];
+    if (state.mode !== "all") entries.push({fill: selectedColor, label: label(state.country)});
+    entries.push({fill: noneColor, label: "None"});
+    scale.range().forEach((c, i) => entries.push({fill: c, label: labelFor(i)}));
+    let x = 0;
+    for (const e of entries) {
+      e.text = e.label.length > 14 ? `${e.label.slice(0, 13)}…` : e.label;
+      e.x = x;
+      x += 26 + e.text.length * 6.2;
+    }
     legend.selectAll("g")
-      .data(items)
+      .data(entries)
       .join(enter => {
         const g = enter.append("g");
         g.append("rect").attr("width", 14).attr("height", 12).attr("stroke", "#bbb").attr("stroke-width", 0.5);
         g.append("text").attr("x", 18).attr("y", 10);
         return g;
       })
-      .attr("transform", (d, i) => `translate(${i * 64},0)`)
+      .attr("transform", d => `translate(${d.x},0)`)
       .call(g => g.select("rect").attr("fill", d => d.fill))
-      .call(g => g.select("text").text(d => d.label));
-    legendNote.text(state.perCapita
-      ? `Refugees hosted per 1,000 residents, average per year, ${rangeText()}`
-      : `Refugees hosted, average per year, ${rangeText()}`);
+      .call(g => g.select("text").text(d => d.text));
+    const unit = rate ? "refugees per 1,000 residents of each host" : "refugees, average per year";
+    legendNote.text(state.mode === "into"
+      ? `Where the refugees living in ${label(state.country)} came from, average per year, ${rangeText()}`
+      : state.mode === "from"
+        ? `Where refugees from ${label(state.country)} were living, ${unit}, ${rangeText()}`
+        : `Refugees hosted by each country, ${rate ? "per 1,000 residents" : "average per year"}, ${rangeText()}`);
   }
 
-  function update() {
-    computeValues();
-    rangeLabel.text(`Years selected: ${rangeText()}  (drag to change, click a year to pick just that year)`);
-    const byHost = new Map(current.map(d => [d.host, d]));
+  function drawMap() {
     countryPaths.attr("fill", f => {
-      const d = byHost.get(f.properties.iso);
-      if (!d || (state.perCapita && d.rate === null)) return noneColor;
+      const iso = f.properties.iso;
+      if (state.mode !== "all" && iso === state.country) return selectedColor;
+      const d = itemByIso.get(iso);
+      if (!d || (usesRate() && d.rate === null)) return noneColor;
       return colorOf(d);
-    });
-    drawLegend();
+    })
+      .style("cursor", f => canFollow(f.properties.iso) ? "pointer" : null);
+  }
 
-    const top = current
+  function drawBars() {
+    const top = items
       .filter(d => valueOf(d) !== null)
       .sort((a, b) => valueOf(b) - valueOf(a))
       .slice(0, 10);
-    barTitle.text(`Top host countries, ${rangeText()}`);
-    barSubtitle.text(state.perCapita ? "Refugees per 1,000 residents, average per year" : "Refugees hosted, average per year");
+    const total = d3.sum(items, d => d.count);
+    barTitle.text(state.mode === "into" ? `Where they came from, ${rangeText()}` : `Top host countries, ${rangeText()}`);
+    barSubtitle.text(!top.length ? "No refugees recorded in these years"
+      : usesRate() ? "Refugees per 1,000 residents, average per year"
+      : "Refugees, average per year (share of total)");
     bx.domain([0, d3.max(top, valueOf) || 1]);
-    by.domain(top.map(d => d.host));
+    by.domain(top.map(d => d.iso))
+      .range([barMargin.top, Math.min(barHeight - 6, barMargin.top + Math.max(top.length, 1) * 33)]);
 
     barGroup.selectAll("g")
-      .data(top, d => d.host)
+      .data(top, d => d.iso)
       .join(enter => {
         const g = enter.append("g");
         g.append("rect");
@@ -298,9 +489,11 @@ export function revisedExplorer(flows, countries, world, population) {
         g.append("text").attr("class", "value").attr("dy", "0.35em");
         return g;
       })
-      .attr("transform", d => `translate(0,${by(d.host)})`)
-      .on("pointerenter", (event, d) => { state.hover = d.host; highlight(); })
-      .on("pointermove", (event, d) => showTip(event, d.host))
+      .attr("transform", d => `translate(0,${by(d.iso)})`)
+      .style("cursor", d => canFollow(d.iso) ? "pointer" : "default")
+      .on("click", (event, d) => follow(d.iso))
+      .on("pointerenter", (event, d) => { state.hover = d.iso; highlight(); })
+      .on("pointermove", (event, d) => showTip(event, d.iso))
       .on("pointerleave", () => { state.hover = null; highlight(); hideTip(); })
       .call(g => g.select("rect")
         .attr("x", bx(0))
@@ -311,12 +504,12 @@ export function revisedExplorer(flows, countries, world, population) {
         .attr("x", bx(0) - 6)
         .attr("y", by.bandwidth() / 2)
         .text(d => {
-          const n = shortName(d.host);
-          return n.length > 18 ? `${n.slice(0, 17)}…` : n;
+          const n = label(d.iso);
+          return n.length > 20 ? `${n.slice(0, 19)}…` : n;
         }))
       .call(g => g.select(".value")
         .attr("y", by.bandwidth() / 2)
-        .text(d => state.perCapita ? fmtRate(d.rate) : fmt(d.count))
+        .text(d => usesRate() ? fmtRate(d.rate) : `${fmt(d.count)} (${d.count / total < 0.005 ? "<1%" : d3.format(".0%")(d.count / total)})`)
         .each(function(d) {
           const inside = bx(valueOf(d)) - bx(0) > this.textContent.length * 6.6 + 10;
           d3.select(this)
@@ -324,29 +517,117 @@ export function revisedExplorer(flows, countries, world, population) {
             .attr("text-anchor", inside ? "end" : "start")
             .attr("fill", inside && d3.lab(colorOf(d)).l < 60 ? "white" : "black");
         }));
+  }
+
+  function drawSmallMultiples() {
+    const rate = usesRate();
+    const top = items
+      .filter(d => valueOf(d) !== null && !isUnknown(d.iso))
+      .sort((a, b) => valueOf(b) - valueOf(a))
+      .slice(0, smallCount);
+    const panels = top.map(d => ({
+      iso: d.iso,
+      series: seriesFor(r => keyOf(r) === d.iso, rate ? d.iso : null)
+    }));
+    const what = state.mode === "into" ? `refugees from each country living in ${label(state.country)}`
+      : state.mode === "from" ? `refugees from ${label(state.country)} in each host`
+      : "refugees hosted by each country";
+    smallTitle.text(panels.length ? `How the top ${panels.length} changed over time: ${what}, ${rate ? "per 1,000 residents" : "per year"}, all on one scale` : "");
+    sy.domain([0, d3.max(panels, p => d3.max(p.series, s => s.value)) || 1]).nice();
+    const [y0, y1] = state.range;
+
+    smallSvg.selectAll("g.panel")
+      .data(panels, d => d.iso)
+      .join(enter => {
+        const g = enter.append("g").attr("class", "panel");
+        g.append("rect").attr("class", "frame").attr("fill", "white").attr("stroke", "#ddd");
+        g.append("rect").attr("class", "years").attr("fill", "#d6e4f0");
+        g.append("path").attr("class", "line").attr("fill", "none").attr("stroke", "#333").attr("stroke-width", 1.3);
+        g.append("text").attr("class", "name").attr("x", 6).attr("y", 14).attr("font-weight", "bold");
+        g.append("text").attr("class", "peak").attr("x", 6).attr("y", 27).attr("fill", "#666");
+        g.append("text").attr("y", smallHeight - 4).attr("fill", "#888").attr("x", sx(startYear)).text(startYear);
+        g.append("text").attr("y", smallHeight - 4).attr("fill", "#888").attr("x", sx(endYear)).attr("text-anchor", "end").text(endYear);
+        return g;
+      })
+      .attr("transform", (d, i) => `translate(${i * (smallWidth + smallGap)},0)`)
+      .style("cursor", d => canFollow(d.iso) ? "pointer" : "default")
+      .on("click", (event, d) => follow(d.iso))
+      .on("pointerenter", (event, d) => { state.hover = d.iso; highlight(); })
+      .on("pointerleave", () => { state.hover = null; highlight(); })
+      .call(g => g.select(".frame").attr("width", smallWidth).attr("height", smallHeight - 14))
+      .call(g => g.select(".years")
+        .attr("x", sx(Math.max(startYear, y0 - 0.5)))
+        .attr("width", Math.max(2, sx(Math.min(endYear, y1 + 0.5)) - sx(Math.max(startYear, y0 - 0.5))))
+        .attr("y", 34)
+        .attr("height", smallHeight - 52))
+      .call(g => g.select(".line").attr("d", d => d3.line()
+        .defined(s => s.value !== null)
+        .x(s => sx(s.year))
+        .y(s => sy(s.value))(d.series)))
+      .call(g => g.select(".name").text(d => label(d.iso)))
+      .call(g => g.select(".peak").text(d => {
+        const peak = d3.greatest(d.series, s => s.value);
+        return `peak ${rate ? fmtRate(peak.value) : fmt(peak.value)} in ${peak.year}`;
+      }));
+  }
+
+  function update() {
+    computeValues();
+    drawText();
+    drawLegend();
+    drawMap();
+    drawBars();
+    drawSmallMultiples();
     highlight();
   }
 
   function highlight() {
+    const hovered = d => d.properties.iso && d.properties.iso === state.hover;
     countryPaths
-      .attr("stroke", d => d.properties.iso && d.properties.iso === state.hover ? "black" : "white")
-      .attr("stroke-width", d => d.properties.iso && d.properties.iso === state.hover ? 1.5 : 0.4)
-      .filter(d => d.properties.iso && d.properties.iso === state.hover)
+      .attr("stroke", d => hovered(d) ? "black" : "white")
+      .attr("stroke-width", d => hovered(d) ? 1.5 : 0.4)
+      .filter(hovered)
       .raise();
-    barGroup.selectAll("g").attr("opacity", d => state.hover && d.host !== state.hover ? 0.45 : 1);
+    barGroup.selectAll("g").attr("opacity", d => state.hover && d.iso !== state.hover ? 0.45 : 1);
+    smallSvg.selectAll("g.panel").select(".frame")
+      .attr("stroke", d => d.iso === state.hover ? "#333" : "#ddd")
+      .attr("stroke-width", d => d.iso === state.hover ? 1.5 : 1);
+  }
+
+  function canFollow(iso) {
+    if (!iso || isUnknown(iso)) return false;
+    if (state.mode === "into") return originSet.has(iso) && itemByIso.has(iso);
+    if (state.mode === "from") return hostSet.has(iso) && itemByIso.has(iso);
+    return hostSet.has(iso);
+  }
+
+  function follow(iso) {
+    if (!canFollow(iso)) return;
+    hideTip();
+    setCountry(state.mode === "into" ? "from" : "into", iso);
   }
 
   function showTip(event, iso, fallbackName) {
-    const name = iso ? (nameOf.get(iso) || iso) : fallbackName;
-    const d = current.find(c => c.host === iso);
+    const name = isUnknown(iso) ? label(iso) : iso ? (nameOf.get(iso) || iso) : fallbackName;
+    const d = itemByIso.get(iso);
     let html = `<strong>${name}</strong><br>`;
-    if (!d) {
-      html += `No recorded refugees, ${rangeText()}`;
+    if (state.mode !== "all" && iso === state.country) {
+      html += "Selected country";
+    } else if (!d) {
+      html += state.mode === "into" ? `No refugees from here recorded in ${label(state.country)}, ${rangeText()}`
+        : state.mode === "from" ? `No refugees from ${label(state.country)} recorded here, ${rangeText()}`
+        : `No recorded refugees, ${rangeText()}`;
     } else {
-      html += `${d3.format(",.0f")(d.count)} refugees hosted per year on average, ${rangeText()}`;
-      html += d.rate === null
-        ? "<br>Population not available"
-        : `<br>${fmtRate(d.rate)} per 1,000 residents (population ${fmt(d.pop)})`;
+      const who = state.mode === "into" ? `living in ${label(state.country)}` : state.mode === "from" ? `from ${label(state.country)}` : "hosted";
+      html += `${d3.format(",.0f")(d.count)} refugees ${who} per year on average, ${rangeText()}`;
+      if (state.mode !== "into") {
+        html += d.rate === null ? "<br>Population not available" : `<br>${fmtRate(d.rate)} per 1,000 residents (population ${fmt(d.pop)})`;
+      }
+    }
+    if (canFollow(iso)) {
+      html += state.mode === "into"
+        ? `<br><span style="color:#666">Click to see where refugees from ${name} went</span>`
+        : `<br><span style="color:#666">Click to see who is living in ${name}</span>`;
     }
     const [x, y] = d3.pointer(event, root.node());
     tooltip.style("display", null).html(html)
@@ -356,6 +637,37 @@ export function revisedExplorer(flows, countries, world, population) {
 
   function hideTip() {
     tooltip.style("display", "none");
+  }
+
+  function zoomToSelection() {
+    if (state.mode === "all") {
+      mapSvg.transition().duration(750).call(zoom.transform, d3.zoomIdentity);
+      return;
+    }
+    const partners = items
+      .filter(d => !isUnknown(d.iso))
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 5)
+      .map(d => d.iso);
+    const wanted = new Set([state.country, ...partners]);
+    const features = world.features.filter(f => wanted.has(f.properties.iso));
+    if (!features.length) return;
+    const [[x0, y0], [x1, y1]] = path.bounds({type: "FeatureCollection", features});
+    const k = Math.max(1, Math.min(8, 0.85 / Math.max((x1 - x0) / mapWidth, (y1 - y0) / mapHeight)));
+    const transform = d3.zoomIdentity
+      .translate(mapWidth / 2, mapHeight / 2)
+      .scale(k)
+      .translate(-(x0 + x1) / 2, -(y0 + y1) / 2);
+    mapSvg.transition().duration(750).call(zoom.transform, transform);
+  }
+
+  function setCountry(mode, iso) {
+    state.mode = mode;
+    state.country = iso;
+    searchInput.property("value", iso ? label(iso) : "");
+    drawTimeline();
+    update();
+    zoomToSelection();
   }
 
   drawTimeline();
