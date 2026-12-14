@@ -30,7 +30,7 @@ export function revisedExplorer(flows, countries, world, population) {
     .filter(iso => nameOf.has(iso))
     .sort((a, b) => d3.ascending(label(a), label(b)));
 
-  const state = {mode: "all", country: null, range: [endYear, endYear], perCapita: false, asylum: false, hover: null};
+  const state = {mode: "all", side: "hosts", country: null, range: [endYear, endYear], perCapita: false, asylum: false, hover: null};
   let items = [];
   let itemByIso = new Map();
 
@@ -38,8 +38,8 @@ export function revisedExplorer(flows, countries, world, population) {
     .domain([1000, 10000, 50000, 100000, 500000, 1000000])
     .range(d3.schemeOrRd[7]);
   const rateColor = d3.scaleThreshold()
-    .domain([1, 5, 20, 50, 100])
-    .range(d3.schemePurples[6]);
+    .domain([1, 5, 20, 50, 100, 200])
+    .range(d3.schemePurples[7]);
   const originColor = d3.scaleThreshold()
     .domain(countColor.domain())
     .range(d3.schemeBlues[7]);
@@ -50,10 +50,11 @@ export function revisedExplorer(flows, countries, world, population) {
   const amount = r => r.refugees + (state.asylum ? r.asylum_seekers : 0);
   const usesRate = () => state.perCapita && state.mode !== "into";
   const valueOf = d => usesRate() ? d.rate : d.count;
+  const showsOrigins = () => state.mode === "into" || (state.mode === "all" && state.side === "origins");
   const colorOf = d => {
     if (isUnknown(d.iso)) return unknownColor;
-    if (state.mode === "into") return originColor(d.count);
-    return usesRate() ? rateColor(d.rate) : countColor(d.count);
+    if (usesRate()) return rateColor(d.rate);
+    return showsOrigins() ? originColor(d.count) : countColor(d.count);
   };
 
   const root = d3.create("div")
@@ -85,7 +86,7 @@ export function revisedExplorer(flows, countries, world, population) {
       const text = event.target.value.trim().toLowerCase();
       const iso = searchable.find(c => label(c).toLowerCase() === text || (nameOf.get(c) || "").toLowerCase() === text);
       if (!iso) return;
-      const mode = state.mode === "from" ? "from" : "into";
+      const mode = state.mode === "from" || (state.mode === "all" && state.side === "origins") ? "from" : "into";
       if (mode === "into" && !hostSet.has(iso)) setCountry("from", iso);
       else if (mode === "from" && !originSet.has(iso)) setCountry("into", iso);
       else setCountry(mode, iso);
@@ -129,6 +130,15 @@ export function revisedExplorer(flows, countries, world, population) {
     .style("align-items", "center")
     .style("margin-bottom", "8px")
     .style("min-height", "28px");
+  const sideButtons = [["hosts", "Where refugees are living"], ["origins", "Where refugees come from"]].map(([side, text]) => flipBar.append("button")
+    .text(text)
+    .style("padding", "4px 10px")
+    .style("border", "1px solid #999")
+    .style("border-radius", "3px")
+    .on("click", () => {
+      state.side = side;
+      update();
+    }));
   const flipButtons = ["into", "from"].map(mode => flipBar.append("button")
     .style("padding", "4px 10px")
     .style("border", "1px solid #999")
@@ -138,7 +148,7 @@ export function revisedExplorer(flows, countries, world, population) {
       if (mode === "from" && !originSet.has(state.country)) return;
       setCountry(mode, state.country);
     }));
-  flipBar.append("button")
+  const backButton = flipBar.append("button")
     .text("Back to all countries")
     .style("padding", "4px 10px")
     .on("click", () => setCountry("all", null));
@@ -296,7 +306,7 @@ export function revisedExplorer(flows, countries, world, population) {
     .style("font-size", "11px")
     .style("max-width", "900px")
     .style("margin", "8px 0 0")
-    .text("Counts are refugees plus other people in need of international protection, recorded by UNHCR at the end of each year (asylum seekers optional). People are counted again every year they remain displaced, so a range of years shows the average number hosted per year, not a sum. Per 1,000 residents divides that average by the host country's average population over the same years. UNHCR records which country people fled and where they live now, not the routes they took, so the explorer cannot show people moving on from one host to another. Zoom with the buttons or ctrl and scroll, and drag to pan. Sources: UNHCR Refugee Data Finder, CC BY 4.0; World Bank, Population, total (SP.POP.TOTL).");
+    .text("Counts are refugees plus other people in need of international protection, recorded by UNHCR at the end of each year (asylum seekers optional). People are counted again every year they remain displaced, so a range of years shows the average number hosted per year, not a sum. Per 1,000 residents divides that average by the average population, over the same years, of the country being shaded: the host when showing where refugees live, the country they fled when showing where they come from. UNHCR records which country people fled and where they live now, not the routes they took, so the explorer cannot show people moving on from one host to another. Zoom with the buttons or ctrl and scroll, and drag to pan. Sources: UNHCR Refugee Data Finder, CC BY 4.0; World Bank, Population, total (SP.POP.TOTL).");
 
   function yearsFromSelection([x0, x1]) {
     let y0 = Math.max(startYear, Math.ceil(tx.invert(x0)));
@@ -339,7 +349,7 @@ export function revisedExplorer(flows, countries, world, population) {
   }
 
   function keyOf(r) {
-    return state.mode === "into" ? r.origin : r.host;
+    return showsOrigins() ? r.origin : r.host;
   }
 
   function averagePop(iso, y0, y1) {
@@ -356,10 +366,17 @@ export function revisedExplorer(flows, countries, world, population) {
     for (const [iso, sum] of sums) {
       if (sum <= 0 || (state.mode === "from" && iso === "UNK")) continue;
       const count = sum / years;
-      const pop = state.mode === "into" ? null : averagePop(iso, y0, y1);
+      const pop = state.mode === "into" || isUnknown(iso) ? null : averagePop(iso, y0, y1);
       items.push({iso, count, pop, rate: pop ? count / pop * 1000 : null});
     }
     itemByIso = new Map(items.map(d => [d.iso, d]));
+  }
+
+  function selectedShare() {
+    const [y0, y1] = state.range;
+    const total = d3.sum(items, d => d.count);
+    const pop = averagePop(state.country, y0, y1);
+    return pop && total ? total / pop * 1000 : null;
   }
 
   function seriesFor(filterRow, rateIso) {
@@ -370,6 +387,10 @@ export function revisedExplorer(flows, countries, world, population) {
       const pop = popOf.get(rateIso)?.get(year);
       return {year, value: pop ? count / pop * 1000 : null};
     });
+  }
+
+  function averageText(value) {
+    return state.range[0] === state.range[1] ? fmt(value) : `an average of ${fmt(value)}`;
   }
 
   function rangeText() {
@@ -393,23 +414,40 @@ export function revisedExplorer(flows, countries, world, population) {
 
   function drawText() {
     const name = state.country ? label(state.country) : "";
-    if (state.mode === "all") {
+    const share = state.mode === "all" ? null : selectedShare();
+    const total = d3.sum(items, d => d.count);
+    if (state.mode === "all" && state.side === "hosts") {
       title.text("Which countries host the world's refugees?");
       intro.text("The map and the ranking show how many refugees each country was hosting. Switch to per 1,000 residents to see how heavy that load was for the country's own population. Click a country to see who is living there, and drag across the timeline or click a year to change the years shown.");
+    } else if (state.mode === "all") {
+      title.text("Where do the world's refugees come from?");
+      intro.text("The map and the ranking show how many refugees from each country were living abroad. Switch to per 1,000 residents to see what share of the country's own population that was. Click a country to see where its refugees went.");
     } else if (state.mode === "into") {
       title.text(`Who are the refugees living in ${name}?`);
-      intro.text(`Countries are shaded by how many of their people were living in ${name} as refugees. Click one of them to see everywhere its refugees went.`);
+      intro.text(`Countries are shaded by how many of their people were living in ${name} as refugees. Click one of them to see everywhere its refugees went.`
+        + (share ? ` In ${rangeText()}, ${name} hosted ${averageText(total)} refugees, about ${fmtRate(share)} for every 1,000 people living there.` : ""));
     } else {
       title.text(`Where did refugees from ${name} go?`);
-      intro.text(`Countries are shaded by how many refugees from ${name} they hosted. Click one of them to see everyone living there.`);
+      intro.text(`Countries are shaded by how many refugees from ${name} they hosted. Click one of them to see everyone living there.`
+        + (share ? ` In ${rangeText()}, ${averageText(total)} refugees from ${name} were living abroad, about ${fmtRate(share)} for every 1,000 people living in ${name}.` : ""));
     }
-    flipBar.style("visibility", state.mode === "all" ? "hidden" : "visible");
+    sideButtons.forEach((button, i) => {
+      const on = (i === 0) === (state.side === "hosts");
+      button.style("display", state.mode === "all" ? null : "none")
+        .attr("aria-pressed", on)
+        .style("background", on ? "#333" : "white")
+        .style("color", on ? "white" : "black");
+    });
+    flipButtons.forEach(button => button.style("display", state.mode === "all" ? "none" : null));
+    backButton.style("display", state.mode === "all" ? "none" : null);
     flipButtons[0].text(`Refugees living in ${name}`)
       .property("disabled", !hostSet.has(state.country))
+      .attr("aria-pressed", state.mode === "into")
       .style("background", state.mode === "into" ? "#333" : "white")
       .style("color", state.mode === "into" ? "white" : "black");
     flipButtons[1].text(`Refugees from ${name}`)
       .property("disabled", !originSet.has(state.country))
+      .attr("aria-pressed", state.mode === "from")
       .style("background", state.mode === "from" ? "#333" : "white")
       .style("color", state.mode === "from" ? "white" : "black");
     const rateOff = state.mode === "into";
@@ -420,7 +458,7 @@ export function revisedExplorer(flows, countries, world, population) {
 
   function drawLegend() {
     const rate = usesRate();
-    const scale = state.mode === "into" ? originColor : rate ? rateColor : countColor;
+    const scale = rate ? rateColor : showsOrigins() ? originColor : countColor;
     const labelFor = i => {
       if (i === 0) return rate ? "<1" : "<1K";
       const v = scale.domain()[i - 1];
@@ -452,7 +490,9 @@ export function revisedExplorer(flows, countries, world, population) {
       ? `Where the refugees living in ${label(state.country)} came from, average per year, ${rangeText()}`
       : state.mode === "from"
         ? `Where refugees from ${label(state.country)} were living, ${unit}, ${rangeText()}`
-        : `Refugees hosted by each country, ${rate ? "per 1,000 residents" : "average per year"}, ${rangeText()}`);
+        : state.side === "origins"
+          ? `Refugees from each country living abroad, ${rate ? "per 1,000 residents of the country they fled" : "average per year"}, ${rangeText()}`
+          : `Refugees hosted by each country, ${rate ? "per 1,000 residents" : "average per year"}, ${rangeText()}`);
   }
 
   function drawMap() {
@@ -472,9 +512,11 @@ export function revisedExplorer(flows, countries, world, population) {
       .sort((a, b) => valueOf(b) - valueOf(a))
       .slice(0, 10);
     const total = d3.sum(items, d => d.count);
-    barTitle.text(state.mode === "into" ? `Where they came from, ${rangeText()}` : `Top host countries, ${rangeText()}`);
+    barTitle.text(state.mode === "into" ? `Where they came from, ${rangeText()}`
+      : showsOrigins() ? `Top countries of origin, ${rangeText()}`
+      : `Top host countries, ${rangeText()}`);
     barSubtitle.text(!top.length ? "No refugees recorded in these years"
-      : usesRate() ? "Refugees per 1,000 residents, average per year"
+      : usesRate() ? (showsOrigins() ? "Per 1,000 residents of the country they fled" : "Refugees per 1,000 residents, average per year")
       : "Refugees, average per year (share of total)");
     bx.domain([0, d3.max(top, valueOf) || 1]);
     by.domain(top.map(d => d.iso))
@@ -531,6 +573,7 @@ export function revisedExplorer(flows, countries, world, population) {
     }));
     const what = state.mode === "into" ? `refugees from each country living in ${label(state.country)}`
       : state.mode === "from" ? `refugees from ${label(state.country)} in each host`
+      : state.side === "origins" ? "refugees from each country living abroad"
       : "refugees hosted by each country";
     smallTitle.text(panels.length ? `How the top ${panels.length} changed over time: ${what}, ${rate ? "per 1,000 residents" : "per year"}, all on one scale` : "");
     sy.domain([0, d3.max(panels, p => d3.max(p.series, s => s.value)) || 1]).nice();
@@ -595,7 +638,7 @@ export function revisedExplorer(flows, countries, world, population) {
   }
 
   function targetMode(iso) {
-    const preferred = state.mode === "into" ? "from" : "into";
+    const preferred = showsOrigins() ? "from" : "into";
     if (preferred === "into" && hostSet.has(iso)) return "into";
     if (preferred === "from" && originSet.has(iso)) return "from";
     if (hostSet.has(iso)) return "into";
@@ -626,7 +669,7 @@ export function revisedExplorer(flows, countries, world, population) {
         : state.mode === "from" ? `No refugees from ${label(state.country)} recorded here, ${rangeText()}`
         : hostSet.has(iso) || originSet.has(iso) ? `No recorded refugees, ${rangeText()}` : "Not covered in the UNHCR data";
     } else {
-      const who = state.mode === "into" ? `living in ${label(state.country)}` : state.mode === "from" ? `from ${label(state.country)}` : "hosted";
+      const who = state.mode === "into" ? `living in ${label(state.country)}` : state.mode === "from" ? `from ${label(state.country)}` : state.side === "origins" ? "from here living abroad" : "hosted";
       html += `${d3.format(",.0f")(d.count)} refugees ${who} per year on average, ${rangeText()}`;
       if (state.mode !== "into") {
         html += d.rate === null ? "<br>Population not available" : `<br>${fmtRate(d.rate)} per 1,000 residents (population ${fmt(d.pop)})`;
