@@ -189,8 +189,8 @@ export function revisedExplorer(flows, countries, world, population) {
     .join("path")
     .attr("d", path)
     .attr("fill", noneColor)
-    .attr("stroke", "white")
-    .attr("stroke-width", 0.4)
+    .attr("stroke", "#777")
+    .attr("stroke-width", 0.5)
     .attr("vector-effect", "non-scaling-stroke")
     .on("click", (event, d) => follow(d.properties.iso))
     .on("pointerenter", (event, d) => { state.hover = d.properties.iso; highlight(); })
@@ -584,8 +584,8 @@ export function revisedExplorer(flows, countries, world, population) {
   function highlight() {
     const hovered = d => d.properties.iso && d.properties.iso === state.hover;
     countryPaths
-      .attr("stroke", d => hovered(d) ? "black" : "white")
-      .attr("stroke-width", d => hovered(d) ? 1.5 : 0.4)
+      .attr("stroke", d => hovered(d) ? "black" : "#777")
+      .attr("stroke-width", d => hovered(d) ? 1.5 : 0.5)
       .filter(hovered)
       .raise();
     barGroup.selectAll("g").attr("opacity", d => state.hover && d.iso !== state.hover ? 0.45 : 1);
